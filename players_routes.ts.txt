@@ -1,0 +1,43 @@
+/*
+  PATCH FOR EF-PERSIAN-SERVER/src/index.ts
+  Insert this block AFTER `const ctx = await requireAuth(req, env);`
+  and BEFORE the existing profile/follows/feed routes.
+  These read-only endpoints use the tables created in migration 0002.
+*/
+
+if (method === "GET" && path === "/api/v1/players") {
+  const q = str(url.searchParams.get("q"), 80);
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit") || 25)));
+  if (!q) return json({ ok:true, players:[] }, 200, env);
+  const pattern = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+  const { results } = await env.DB.prepare(
+    `SELECT p.id,p.name,p.position,p.country,p.club,
+      (SELECT COUNT(*) FROM player_cards c WHERE c.player_id=p.id) cards_count
+     FROM players p
+     WHERE p.name LIKE ? ESCAPE '\\' OR p.club LIKE ? ESCAPE '\\' OR p.country LIKE ? ESCAPE '\\'
+     ORDER BY p.name COLLATE NOCASE LIMIT ?`
+  ).bind(pattern, pattern, pattern, limit).all();
+  return json({ ok:true, players:results }, 200, env);
+}
+
+if (method === "GET" && path.match(/^\/api\/v1\/players\/[^/]+$/)) {
+  const playerId = path.split("/").pop() || "";
+  const player = await env.DB.prepare(
+    "SELECT id,name,position,country,club,created_at,updated_at FROM players WHERE id=?"
+  ).bind(playerId).first<any>();
+  if (!player) return fail("بازیکن پیدا نشد.",404,env);
+  const { results:cards } = await env.DB.prepare(
+    "SELECT id,player_id,card_name,overall_rating,card_type,image_url,created_at FROM player_cards WHERE player_id=? ORDER BY overall_rating DESC"
+  ).bind(playerId).all();
+  const { results:stats } = await env.DB.prepare(
+    "SELECT stat_key,stat_value FROM player_stats WHERE player_id=? ORDER BY stat_key"
+  ).bind(playerId).all();
+  return json({ok:true,player,cards,stats},200,env);
+}
+
+if (method === "GET" && path === "/api/v1/packs") {
+  const { results } = await env.DB.prepare(
+    "SELECT id,name,image_url,created_at FROM packs ORDER BY created_at DESC LIMIT 100"
+  ).all();
+  return json({ok:true,packs:results},200,env);
+}
